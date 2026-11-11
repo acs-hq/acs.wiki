@@ -15,7 +15,19 @@ A claim is one session's temporary hold on one file. While a session holds it, n
 
 ### Claiming a file yourself
 
-ACS does not see your editor. To keep agents off files you are working on, claim them:
+ACS sees your own edits only if you tell it. There are three ways:
+
+- **The ACS extension for VS Code** (and VS Code-based editors) claims a file shortly after you start editing it and releases it once the file is saved and untouched for two minutes, or closed. It also shows which files agents and teammates hold: a lock badge, a marker in the gutter, a hover saying who and since when, and a count in the status bar.
+- **`acs watch`** does the same for any editor. Run it in a terminal in the repository and leave it running:
+
+  ```bash
+  acs watch
+  ```
+
+  Files you save are claimed for you and released after 120 seconds without changes (`--idle` changes that). Changes your agents make are left to them, and gitignored files are never claimed. Stop it with Ctrl-C; its claims then lapse at the time limit.
+- **`acs claim`** by hand, as below.
+
+To keep agents off files you are working on, claim them:
 
 ```bash
 acs claim src/lib.rs src/util.rs
@@ -37,7 +49,9 @@ acs release src/lib.rs
 acs release --all
 ```
 
-Your claims are not refreshed automatically. They expire at the time limit, 15 minutes by default, so claim again if you need longer.
+Claims you make with `acs claim` are not refreshed automatically. They expire at the time limit, 15 minutes by default, so claim again if you need longer. The extension refreshes its own claims while you work.
+
+If you edit a file an agent holds, nothing stops you, but your edits may collide with the agent's: the extension warns you, and `acs watch` prints a note and leaves the file to the agent.
 
 ## When ACS blocks an agent
 
@@ -59,7 +73,7 @@ In three cases, ACS asks you instead of refusing. Approve or decline the prompt 
 | --- | --- |
 | `This command would delete 51 files, more than the limit of 50 per command.` | The command is allowed only if you approve it. |
 | `This command deletes, moves or rewrites files, but ACS cannot tell which ones` | ACS cannot work out the targets, for example because a variable hides them. The agent can avoid the question by naming the exact paths. |
-| `` `notes.txt` is outside the repository `` | The agent wants to change a file outside the repository, where ACS cannot protect anything. |
+| `` `notes.txt` is outside the repository `` | The agent wants to change a path ACS cannot place, or one outside the repository that links back into it. With `protect_outside_repo = true` in `guards.toml`, you are asked about every write outside the repository. |
 
 ## When a commit is rejected
 
@@ -128,11 +142,33 @@ The gate is ACS's check on each tool call. To turn it off for this repository on
 acs off
 ```
 
-Claims, the delete rule and banned commands then stop applying, on this machine only. Sealed paths still hold. `acs status` shows a `GATE OFF` warning until you turn it back on:
+Claims, owned zones and the delete rule then stop applying, on this machine only. Sealed paths and banned commands still hold, and agents still cannot run `acs` commands that change its state or skip the git hooks. `acs status` shows a `GATE OFF` warning until you turn it back on:
 
 ```bash
 acs on
 ```
+
+## Letting an agent into owned territory
+
+An `owned` zone lets only its owners' agents change it. To let another agent in, grant an override from your own terminal:
+
+```bash
+acs override --path 'payments/**' --once
+```
+
+```text
+This lets agents change files matching `payments/**` in owned territory, for the next tool call
+that needs it. Claims and sealed paths still apply.
+Type KXRM to confirm: KXRM
+Override ovr_... granted for `payments/**`.
+```
+
+- `--once` covers one tool call: the first agent call that needs it uses it up.
+- `--session` covers the rest of the session of the first agent that uses it.
+- An override nobody uses lapses after `claim_ttl_secs` (15 minutes by default).
+- It only opens owned zones. Claims, sealed paths and every other rule still apply.
+
+`acs override` asks you to type a code, so it only works in a terminal, and agents are not allowed to run it. `acs status` lists the overrides still in force; `acs override --revoke <id>` withdraws one. Every use is recorded with the session that made it.
 
 ## Syncing by hand
 

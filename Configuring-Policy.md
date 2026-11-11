@@ -8,6 +8,8 @@ Policy is the set of rules for a repository. It lives in three files in `.acs/po
 | `guards.toml` | Sealed paths, protected branches and dangerous commands |
 | `territory.toml` | Zones: different rules for different folders |
 
+The folder `.acs/policy/lore/` holds lore, the facts agents are told about parts of the repository. It has a page of its own: [Lore](Lore).
+
 The policy is committed, so it is the same for every clone. Agents cannot change it: `.acs/**` is sealed, which means no agent may change it. Edit these files yourself and commit them from your own terminal. After each edit, check that the file loads:
 
 ```bash
@@ -24,6 +26,8 @@ Look for `loads without warnings` on the `Policy` line. If a file is invalid, AC
 | `default_target_branch` | `"main"` | The branch your work ends up in |
 | `claim_ttl_secs` | `900` | Seconds of silence before a session loses its claims. See [Claims](Working-with-ACS#claims). |
 | `sync_interval_secs` | `30` | Seconds between syncs of claims with the git remote |
+| `[lore] max_inject_chars` | `4000` | The most characters of lore one tool call adds to an agent's context. See [Lore](Lore). |
+| `[lore] stale_percent` | `30` | The share of changed lines at which a lore entry counts as out of date. See [Lore](Lore#when-lore-is-out-of-date). |
 
 For example, for a team that integrates into `develop` and wants claims to last 30 minutes:
 
@@ -42,11 +46,14 @@ The file also has a commented `[ledger]` section. Leave it as it is.
 | --- | --- | --- |
 | `sealed` | The built-in list, shown in the comments of the file | Paths no agent may write, on top of the built-in list |
 | `protected_branches` | `["main", "release/*"]` | Branches where agents cannot rewrite history or force push |
+| `protect_outside_repo` | `false` | Ask you before an agent writes or deletes anything outside the repository |
 | `[destructive] max_files_deleted_outside_claims` | `0` | How many files outside its claims a command may delete |
 | `[destructive] max_files_deleted_per_command` | `50` | Above this, one command needs your approval |
 | `[destructive] ban` | `["git push --force*", "git reset --hard*", "git clean -f*"]` | Commands that are always denied |
 
 **`sealed` adds to the built-in list.** List only the paths you want to add. The built-in paths cannot be removed, even if you leave them out, so `.acs/**` always stays sealed. The comment at the top of `guards.toml` says setting a key replaces its default, but that is not true for `sealed`. `acs status --sealed` shows the full list.
+
+**ACS guards the repository, not the rest of your machine.** By default an agent writing outside the repository (a temp folder, another project) is not ACS's business, and your harness's own permission prompts still apply. ACS still asks when it cannot tell where a path leads, or when a path outside leads back into the repository through a link, and it always refuses writes to its own state and to your harness's settings. Set `protect_outside_repo = true` to be asked about every write outside the repository.
 
 **Copy the other defaults you want to keep.** Setting `protected_branches` or `ban` replaces its default, so anything you leave out is gone. If your `ban` list does not include `git push --force*`, that command is no longer banned.
 
@@ -79,9 +86,77 @@ A zone gives some paths a different rule:
 | `shared` | A claim is needed. This is the default. |
 | `open` | No claim is needed. Agents can edit at the same time, so use it for files where that does no harm. |
 | `sealed` | No agent may change these paths. |
-| `owned` | **Not enforced yet.** It behaves like `shared`. |
+| `owned` | Only the agents of the owners may change these paths, and they still need a claim. Any other agent is denied, and the denial names the owners. |
 
-The comment in `territory.toml` says `owned` limits a path to the owners' agents. It does not do that today, so any agent can claim and edit an `owned` path. The `owners` key and the `[teams]` section have no effect yet either.
+`owners` lists git email addresses, or `team:<name>` for a team in the `[teams]` section. An agent counts as an owner's agent when its pilot (the git `user.email` of the person running it) is one of them; case does not matter. Owned zones bind agents only: you can still edit and `acs claim` those files yourself.
+
+To let another agent into an owned zone for a while, grant an override from your own terminal (see [Overrides](Working-with-ACS#letting-an-agent-into-owned-territory)):
+
+```bash
+acs override --path 'payments/**' --once
+```
+
+### Zones `acs init` proposes
+
+When `territory.toml` does not exist yet, or still holds the commented default, `acs init` proposes zones. It never calls an AI model; it looks at two things:
+
+- **Folder names.** Top-level and second-level folders named `docs`, `doc`, `documentation`, `examples`, `example`, `samples`, `sandbox`, `playground`, `scratch` or `tmp` are proposed as `open`.
+- **Git history.** For each top-level folder, and each second-level folder under a top-level one with no clear owner, it counts the commits of the last 12 months that touched it, by author. A folder with at least 10 commits where one person made at least 75% of them is proposed as `owned` by that person. Owned zones are only proposed when at least two people committed in that time. Bots and `noreply@` addresses are left out.
+
+Everything else stays `shared`. `--min-share` and `--min-commits` change the two thresholds.
+
+`acs init` always shows the proposal, but writes it only when you say yes. You can say yes in two ways.
+
+**In your own terminal**, `acs init` asks, but only the first time, when `territory.toml` does not exist yet:
+
+```text
+Proposed territory
+    open   docs/      folder name
+    owned  payments/  sara@example.com, 10 of 10 commits in the last 12 months
+  Only the owners' agents may change owned zones; `acs override` lets others in.
+
+Write these zones to .acs/policy/territory.toml? [y/N]
+```
+
+Type `y` to write the zones. Press Enter, or type anything else, to get the commented default with no zones.
+
+**When an agent runs it, or with `--json`**, nothing can answer a question, so `acs init` does not ask. It writes the commented default and shows the proposal in its output:
+
+```text
+Territory (territory.toml)
+  proposed from folder names and git history, not written:
+    open   docs/      folder name
+    owned  payments/  sara@example.com, 10 of 10 commits in the last 12 months
+  Only the owners' agents may change owned zones; `acs override` lets others in.
+  To write it, run `acs init --yes`, then edit the file as you like.
+```
+
+To accept it, run:
+
+```bash
+acs init --yes
+```
+
+During setup, the agent shows you this proposal and runs `acs init --yes` if you accept it.
+
+Either way, `territory.toml` then holds the zones, each with a comment saying why it was proposed:
+
+```toml
+# docs/: folder name
+[[zone]]
+paths = ["docs/**"]
+kind = "open"
+
+# payments/: 10 of 10 commits in the last 12 months
+[[zone]]
+paths = ["payments/**"]
+kind = "owned"
+owners = ["sara@example.com"]
+```
+
+Treat this as a starting point and edit it like any other zone.
+
+`--yes` only replaces a `territory.toml` that still holds the untouched default. Once you have edited the file, or zones have been written, `acs init --yes` leaves it alone, so running `acs init` again never overwrites your own changes.
 
 When zones overlap, the most specific one wins. In this example everything under `docs/` is open, except `docs/legal/`, which still needs a claim:
 
